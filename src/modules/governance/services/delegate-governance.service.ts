@@ -10,6 +10,8 @@ import { GetOrSetCache } from "src/helpers/decorators/caching.decorator";
 import { CacheTtlInfo } from "src/services/caching/cache.ttl.info";
 import { GovernanceOnchainProvidersSnapshotsMerkleService } from "./governance.onchain.providers.snapshots.merkle.service";
 import { toVoteType } from "src/utils/governance";
+import { ApiService } from "@multiversx/sdk-nestjs-http";
+import { CacheService } from "@multiversx/sdk-nestjs-cache";
 
 @Injectable()
 export class DelegateGovernanceService {
@@ -20,6 +22,8 @@ export class DelegateGovernanceService {
         private readonly apiConfigService: ApiConfigService,
         private readonly tokenService: TokenService,
         private readonly providersMerkleTreeService: GovernanceOnchainProvidersSnapshotsMerkleService,
+        private readonly apiService: ApiService,
+        private readonly cacheService: CacheService,
     ) {
        this.smartContractController = new SmartContractController(
             {
@@ -74,6 +78,33 @@ export class DelegateGovernanceService {
         } else {
             contractExecuteInput.gasLimit = BigInt(gasConfig.governance.vote.onChainLegacyDelegation);
             contractExecuteInput.arguments.push(new StringValue(vote));
+        }
+
+        const isFirstVoteCasted = await this.cacheService.get(CacheTtlInfo.IsFirstVoteCasted(voteScAddress, proposalId).cacheKey);
+
+        if(isFirstVoteCasted == null) {
+            const response = await this.apiService.get(`${this.apiConfigService.getApiUrl()}/transactions?receiver=${voteScAddress}&function=${provider.voteFunctionName}&status=success&order=desc&size=100`);
+            const votesOnContract = response.data;
+            let foundTx = false;
+            for(const voteOnContract of votesOnContract) {
+                const base64Data = voteOnContract.data;
+                const txData = Buffer.from(base64Data, 'base64').toString();
+
+                const proposalIdFromTx = parseInt(txData.split('@')[1], 16);
+
+                if(proposalIdFromTx === proposalId) {
+                    await this.cacheService.set(
+                        CacheTtlInfo.IsFirstVoteCasted(voteScAddress, proposalId).cacheKey,
+                        true,
+                        CacheTtlInfo.IsFirstVoteCasted(voteScAddress, proposalId).remoteTtl
+                    );
+                    foundTx = true;
+                    break;
+                }
+            }
+            if(foundTx === false) {
+                contractExecuteInput.gasLimit = BigInt(500_000_000);
+            }
         }
 
         const delegateVoteTx = this.smartContractTransactionFactory.createTransactionForExecute(
